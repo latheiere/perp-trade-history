@@ -176,9 +176,7 @@ def test_overlapping_singleton_collection_is_a_successful_warning(
         [
             "--config",
             str(config_path),
-            "weekly-collect",
-            "--now",
-            "2026-08-17T08:00:00Z",
+            "collect",
         ]
     )
 

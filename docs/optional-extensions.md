@@ -29,9 +29,9 @@ See [operations](operations.md#back-up-collected-data) for restore instructions.
 
 ## Refresh data without opening a terminal
 
-Schedule `collect` with a local scheduler or installation manager to refresh all
-enabled venues at your chosen interval. For four refreshes per day, use a six-hour
-interval. Collection is incremental and does not start historical archive exports.
+Configure your local scheduler or installation manager to invoke `collect` at the
+interval chosen during installation or deployment. The application runs one
+incremental refresh per invocation and does not choose a refresh schedule.
 
 ```bash
 .venv/bin/perp-trade-history \
@@ -40,15 +40,9 @@ interval. Collection is incremental and does not start historical archive export
   collect
 ```
 
-For weekly updates, schedule `weekly-collect` instead. It runs one ordinary API
-refresh for each Monday 08:00 UTC schedule window, even when invoked more often.
-
-```bash
-.venv/bin/perp-trade-history \
-  --config config/config.toml \
-  --secrets config/credentials.env \
-  weekly-collect
-```
+When upgrading an installation that uses `weekly-collect`, change its collection
+command to `collect` and set the desired schedule in the installation configuration
+before deployment. Later application upgrades preserve that installation policy.
 
 If another collection process already owns the data directory, the overlapping run
 exits successfully without starting a second writer.
@@ -70,9 +64,9 @@ independently of collection.
 
 ## Use a managed local installation
 
-`runtime-contract.yaml` describes interval-scheduled and weekly collectors and the
-dashboard for environment tooling. Select one collection workload to match the
-installation schedule. A managed upgrade can replace the
+`runtime-contract.yaml` describes the one-shot collector and dashboard for
+environment tooling. Collection timing belongs to installation configuration;
+the release does not define a cadence. A managed upgrade can replace the
 application release while preserving configuration, credentials, collected data,
 and backups.
 

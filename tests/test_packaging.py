@@ -22,12 +22,15 @@ def test_core_install_uses_only_public_runtime_dependency() -> None:
     assert project["scripts"]["perp-trade-history-pnl"].endswith("text_report:main")
 
 
-def test_runtime_contract_keeps_collection_scheduled_and_dashboard_read_only() -> None:
+def test_runtime_contract_exposes_one_shot_collection_and_read_only_dashboard() -> None:
     root = Path(__file__).resolve().parents[1]
     contract = (root / "runtime-contract.yaml").read_text(encoding="utf-8")
 
-    assert "weekly_rest_ingestion" in contract
-    assert "weekly-collect" in contract
+    assert "rest_ingestion" in contract
+    assert "command: [perp-trade-history, collect]" in contract
+    assert "weekly" not in contract
+    assert "schedule_seconds" not in contract
+    assert "schedule_calendar" not in contract
     assert "lifecycle: daemon" in contract
     assert "perp-trade-history-dashboard" in contract
     assert "scope: loopback" in contract

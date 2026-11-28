@@ -31,7 +31,6 @@ from perp_trade_history.conversion import StoredCashflowConversion
 from perp_trade_history.errors import CollectorBusyError, PerpTradeHistoryError
 from perp_trade_history.models import parse_datetime, utc_now_iso
 from perp_trade_history.reporting import REPORT_FIELDS, REPORT_PERIODS, pnl_report
-from perp_trade_history.schedule import WeeklyRestSchedule
 from perp_trade_history.storage import DataStore
 from perp_trade_history.sync import SyncEngine, run_conversion_pass
 
@@ -69,16 +68,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--venue", action="append", choices=["binance", "gate", "mexc"]
     )
     recalculate.add_argument("--json", action="store_true", help="Emit JSON")
-
-    weekly = subparsers.add_parser(
-        "weekly-collect",
-        help="Run REST ingestion once for each Monday 08:00 UTC schedule window",
-    )
-    weekly.add_argument(
-        "--now",
-        help="UTC ISO scheduling instant; defaults to the current time",
-    )
-    weekly.add_argument("--json", action="store_true", help="Emit JSON")
 
     archives = subparsers.add_parser(
         "archives", help="Manage asynchronous historical exports and manual archive imports"
@@ -170,7 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--json", action="store_true", help="Emit JSON")
 
     doctor = subparsers.add_parser(
-        "doctor", help="Diagnose collection schedule, failures, coverage, archives, and lock state"
+        "doctor", help="Diagnose source freshness, failures, coverage, archives, and lock state"
     )
     doctor.add_argument("--json", action="store_true", help="Emit JSON")
 
@@ -242,53 +231,6 @@ def run(argv: list[str] | None = None) -> int:
                     venues=set(args.venue) if args.venue else None,
                 )
             _emit(result.to_dict(), as_json=args.json)
-            return 1 if result.errors else 0
-        if args.command == "weekly-collect":
-            config = _load(args, require_credentials=True)
-            _check_secret_permissions(config)
-            now = parse_datetime(args.now) if args.now else datetime.now(tz=UTC)
-            store = DataStore(config.data_dir)
-            schedule = WeeklyRestSchedule(store.root / "state" / "weekly-rest-ingestion.json")
-            with _collector_lock(store.root / "state" / "collector.lock"):
-                decision = schedule.decision(now)
-                if not decision.due:
-                    _emit(
-                        {
-                            "ok": True,
-                            "status": decision.status,
-                            "schedule": decision.to_dict(),
-                        },
-                        as_json=args.json,
-                    )
-                    return 0
-                collect_options: dict[str, Any] = {
-                    "end_ms": int(now.timestamp() * 1000)
-                }
-                if decision.retry_venues:
-                    collect_options["venues"] = set(decision.retry_venues)
-                result = SyncEngine(config, store).collect(**collect_options)
-                retryable_errors = [
-                    error
-                    for error in result.errors
-                    if getattr(error, "retryable", False)
-                ]
-                error_venues = {
-                    str(error.venue)
-                    for error in result.errors
-                    if getattr(error, "venue", "")
-                }
-                schedule.record_attempt(
-                    now=now,
-                    decision=decision,
-                    success=not result.errors,
-                    error_count=len(result.errors),
-                    retryable_error_count=len(retryable_errors),
-                    retry_venues=error_venues,
-                )
-            payload = result.to_dict()
-            payload["status"] = "collected" if not result.errors else "retry_required"
-            payload["schedule"] = schedule.decision(now).to_dict()
-            _emit(payload, as_json=args.json)
             return 1 if result.errors else 0
         if args.command == "archives":
             require_credentials = args.archive_command in {
@@ -533,11 +475,6 @@ def _config_summary(config: AppConfig) -> dict[str, Any]:
 def _doctor(config: AppConfig) -> dict[str, Any]:
     store = DataStore(config.data_dir)
     source_state = store.state.load()
-    schedule = WeeklyRestSchedule(
-        store.root / "state" / "weekly-rest-ingestion.json"
-    )
-    schedule_state = schedule.load()
-    last_success_at = str(schedule_state.get("last_success_at") or "")
     all_failures = [
         {
             "venue": item.get("venue", ""),
@@ -553,8 +490,7 @@ def _doctor(config: AppConfig) -> dict[str, Any]:
     failures = [
         failure
         for failure in all_failures
-        if not last_success_at
-        or str(failure.get("last_attempt_at") or "") > last_success_at
+        if _source_enabled(config, failure)
     ]
     eligibility = store.contract_eligibility.load()
     lock = _lock_diagnostics(store.root / "state" / "collector.lock")
@@ -594,16 +530,36 @@ def _doctor(config: AppConfig) -> dict[str, Any]:
         "ok": not failures,
         "checked_at": utc_now_iso(),
         "data_dir": str(store.root),
-        "last_weekly_success_at": schedule_state.get("last_success_at", ""),
-        "weekly_schedule": schedule.decision(datetime.now(tz=UTC)).to_dict(),
+        "latest_source_success_at": max(
+            (
+                str(item.get("last_success_at") or "")
+                for item in source_state.get("sources", {}).values()
+                if isinstance(item, dict) and _source_enabled(config, item)
+            ),
+            default="",
+        ),
         "source_failures": failures,
-        "stale_source_failure_count": len(all_failures) - len(failures),
+        "inactive_source_failure_count": len(all_failures) - len(failures),
         "terminal_exclusions": list(
             eligibility.get("contracts", {}).values()
         ),
         "archive": archive,
         "lock": lock,
     }
+
+
+def _source_enabled(config: AppConfig, source: dict[str, Any]) -> bool:
+    venue = config.venues.get(str(source.get("venue") or ""))
+    if venue is None or not venue.enabled:
+        return False
+    if venue.name == "gate":
+        settlement, separator, _ = str(source.get("source") or "").partition("_")
+        settlements = {str(value).lower() for value in venue.options.get(
+            "settlements", ["usdt", "btc"]
+        )}
+        if separator and settlement not in settlements:
+            return False
+    return True
 
 
 def _lock_diagnostics(path: Path) -> dict[str, Any]:
@@ -722,7 +678,7 @@ def _emit(payload: dict[str, Any], *, as_json: bool) -> None:
     if payload.get("status") in {"disabled", "not_due", "retry_wait", "skipped"}:
         _emit_inactive_summary(payload)
         return
-    if "weekly_schedule" in payload and "source_failures" in payload:
+    if "source_failures" in payload:
         _emit_doctor_summary(payload)
         return
     if isinstance(payload.get("backfill"), dict) and isinstance(
@@ -764,16 +720,13 @@ def _emit_doctor_summary(payload: dict[str, Any]) -> None:
     exclusions = payload.get("terminal_exclusions", [])
     print(f"Doctor status: {'healthy' if payload.get('ok') else 'needs attention'}")
     print(f"Data: {payload.get('data_dir', 'unknown')}")
-    schedule = payload.get("weekly_schedule", {})
     print(
-        "Weekly REST: "
-        f"last_success={payload.get('last_weekly_success_at') or 'never'} "
-        f"status={schedule.get('status', 'unknown')} "
-        f"next={schedule.get('next_due_at', 'unknown')}"
+        "Collection: schedule managed by installation; "
+        f"latest_source_success={payload.get('latest_source_success_at') or 'never'}"
     )
     print(
         f"Failures: active={len(failures)} "
-        f"stale={payload.get('stale_source_failure_count', 0)}"
+        f"inactive={payload.get('inactive_source_failure_count', 0)}"
     )
     for failure in failures:
         print(

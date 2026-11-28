@@ -31,6 +31,12 @@ state:
     command: [perp-trade-history, restore-backup, "{archive}", --target, "{staging_dir}"]
     staging_required: true
 workloads:
+  - id: rest_ingestion
+    lifecycle: batch
+    command: [perp-trade-history, collect]
+    workload_class: data
+    concurrency: singleton-writer
+    shutdown_signal: SIGTERM
   - id: weekly_rest_ingestion
     lifecycle: batch
     command: [perp-trade-history, weekly-collect]

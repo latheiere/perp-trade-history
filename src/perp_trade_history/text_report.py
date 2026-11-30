@@ -80,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         ranking.add_argument(
             f"--{name}", type=_positive_int, metavar="N",
-            help=f"Show at most N grouped rows ranked by {description}",
+            help=f"Select at most N grouped rows with {description}; display by descending TOTAL",
         )
     filters = parser.add_argument_group("Filters")
     filters.add_argument("--start", help="First included time (ISO 8601, UTC by default)")
@@ -233,7 +233,7 @@ def render_text_report(
         if (gains is None or item[2] > ZERO) and (losses is None or item[2] < ZERO)
     )
 
-    def rank(
+    def selection_rank(
         item: tuple[tuple[str, str, str], _ReportRow, Decimal],
     ) -> tuple[Decimal, tuple[str, str, str]]:
         total = item[2]
@@ -241,9 +241,10 @@ def render_text_report(
         return amount, item[0]
 
     ranked = (
-        nsmallest(limit, candidates, key=rank)
-        if limit is not None else sorted(candidates, key=rank)
+        nsmallest(limit, candidates, key=selection_rank)
+        if limit is not None else list(candidates)
     )
+    ranked.sort(key=lambda item: (-item[2], item[0]))
     for (bucket, venue, symbol), row, total in ranked:
         totals[venue] += total
         for subtype, (amount, events) in row.other_breakdown.items():
@@ -276,6 +277,7 @@ def render_text_report(
             else "most negative TOTAL"
         )
         lines.append(f"Showing at most {limit} grouped rows by {order} across all periods. "
+                     "Rows display by descending TOTAL. "
                      "Totals and OTHER breakdown include displayed rows only.")
     lines.append("")
     if table_rows:

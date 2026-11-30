@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 
 import pytest
 
@@ -304,9 +305,9 @@ def test_default_view_ranks_combined_base_symbols_across_selected_venues():
 
 @pytest.mark.parametrize("view", ["venue", "symbol", "contract"])
 @pytest.mark.parametrize(("option", "expected", "total"), [
-    ("top", ["ASSET_B", "ASSET_C"], "-10.00"),
+    ("top", ["ASSET_C", "ASSET_B"], "-10.00"),
     ("gains", ["ASSET_C", "ASSET_A"], "30.00"),
-    ("losses", ["ASSET_B", "ASSET_D"], "-35.00"),
+    ("losses", ["ASSET_D", "ASSET_B"], "-35.00"),
 ])
 def test_ranking_selects_grouped_rows_and_totals_only_displayed_rows(view, option, expected, total):
     report = render_text_report(
@@ -361,8 +362,26 @@ def test_ranked_rows_use_one_limit_across_periods_and_deterministic_ties():
     assert forward == backward
     header, selected = _report_table_rows(forward)
     assert [(r[0], r[header.index("SYMBOL")]) for r in selected] == [
-        (first, "ASSET_A"), (first, "ASSET_B"),
+        (first, "ASSET_B"), (first, "ASSET_A"),
     ]
+
+
+@pytest.mark.parametrize("view", ["venue", "symbol", "contract"])
+@pytest.mark.parametrize(("options", "expected"), [
+    ({}, ["12", "9", "0", "-5", "-20", "-40", "-60"]),
+    ({"top": 4}, ["12", "-20", "-40", "-60"]),
+    ({"gains": 4}, ["12", "9"]),
+    ({"losses": 3}, ["-20", "-40", "-60"]),
+])
+def test_every_view_and_filter_displays_signed_totals_in_descending_order(view, options, expected):
+    rows = [
+        {"venue": "venue", "symbol": f"ASSET_{index}_USDT", "event_type": "realized_pnl",
+         "amount": amount, "events": 1}
+        for index, amount in enumerate(("9", "-60", "12", "-40", "-20", "-5", "0"))
+    ]
+    report = render_text_report(rows, venues={"venue"}, period="none", view=view, **options)
+    header, selected = _report_table_rows(report)
+    assert [Decimal(row[header.index("TOTAL")]) for row in selected] == list(map(Decimal, expected))
 
 
 @pytest.mark.parametrize(("option", "expected_count"), [("top", 6), ("gains", 2), ("losses", 2)])
@@ -417,8 +436,12 @@ def test_report_command_applies_row_limit_to_retained_cashflows(
         for index, row in enumerate(_ranked_cashflows())
     ])
     run_conversion_pass(load_config(config, require_credentials=False), store)
-    main(["--config", str(config), f"--{option}", "1"])
+    main(["--config", str(config), f"--{option}", "2"])
     header, rows = _report_table_rows(capsys.readouterr().out)
-    assert len(rows) == 1
-    expected = "ASSET_C" if option == "gains" else "ASSET_B"
-    assert rows[0][header.index("SYMBOL")] == expected
+    assert len(rows) == 2
+    expected = {
+        "top": ["ASSET_C", "ASSET_B"],
+        "gains": ["ASSET_C", "ASSET_A"],
+        "losses": ["ASSET_D", "ASSET_B"],
+    }
+    assert [row[header.index("SYMBOL")] for row in rows] == expected[option]

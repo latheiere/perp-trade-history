@@ -84,6 +84,10 @@ Limit the output with one of these options:
 `N` must be a positive integer. Choose only one ranking option per command.
 Ranking uses unrounded totals after the selected view groups rows, including
 cashflows from hidden columns. The limit applies across all selected periods.
+Every view and filter displays rows by descending signed `TOTAL`: largest gains
+first, then zero totals, then losses from smallest to largest. `--top` selects
+rows by absolute total before applying this display order. `--losses` selects
+the most negative totals before displaying them from smallest to largest loss.
 Totals and the `OTHER` breakdown include only displayed rows. Zero totals are
 eligible for `--top` and excluded from `--gains` and `--losses`.
 

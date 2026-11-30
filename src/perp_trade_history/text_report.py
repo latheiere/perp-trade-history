@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
+from heapq import nsmallest
 from typing import Any, Literal
 
 from perp_trade_history.config import load_config
@@ -31,6 +32,7 @@ VIEW_LABELS: dict[ReportView, str] = {
 @dataclass
 class _ReportRow:
     amounts: dict[str, Decimal] = field(default_factory=lambda: defaultdict(Decimal))
+    other_breakdown: dict[str, tuple[Decimal, int]] = field(default_factory=dict)
     events: int = 0
     trades: int = 0
     coverage: str = "complete"
@@ -70,6 +72,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=True,
         help="Show or hide REWARD through OTHER; TOTAL includes their amounts either way",
     )
+    ranking = display.add_mutually_exclusive_group()
+    for name, description in (
+        ("top", "largest absolute TOTAL, gains and losses together"),
+        ("gains", "largest positive TOTAL"),
+        ("losses", "most negative TOTAL"),
+    ):
+        ranking.add_argument(
+            f"--{name}", type=_positive_int, metavar="N",
+            help=f"Show at most N grouped rows ranked by {description}",
+        )
     filters = parser.add_argument_group("Filters")
     filters.add_argument("--start", help="First included time (ISO 8601, UTC by default)")
     filters.add_argument("--end", help="Last included time (ISO 8601, UTC by default)")
@@ -130,6 +142,9 @@ def main(argv: list[str] | None = None) -> None:
             trade_counts=position_trade_counts(store, **filters),
             extra_columns=args.extra_columns,
             include_non_pnl=args.include_non_pnl,
+            top=args.top,
+            gains=args.gains,
+            losses=args.losses,
         )
     )
 
@@ -145,14 +160,22 @@ def render_text_report(
     trade_counts: dict[tuple[str, str, str], int] | None = None,
     extra_columns: bool = True,
     include_non_pnl: bool = False,
+    top: int | None = None,
+    gains: int | None = None,
+    losses: int | None = None,
 ) -> str:
     """Render cashflows already converted to the reporting currency."""
+    limits = [count for count in (top, gains, losses) if count is not None]
+    if len(limits) > 1:
+        raise ValueError("top, gains, and losses are mutually exclusive")
+    if any(not isinstance(count, int) or count < 1 for count in limits):
+        raise ValueError("row limits must be positive integers")
+    limit = limits[0] if limits else None
     merge_venues = view == "symbol"
     full_contract = view == "contract"
     grouped: dict[tuple[str, str, str], _ReportRow] = defaultdict(_ReportRow)
     cashflow_groups: set[tuple[str, str, str]] = set()
     represented: set[str] = set()
-    other_breakdown: dict[str, tuple[Decimal, int]] = defaultdict(lambda: (ZERO, 0))
     for row in rows:
         bucket = str(row.get("period_start") or "all")
         venue = str(row.get("venue") or "")
@@ -174,8 +197,8 @@ def render_text_report(
                 _other_entries(raw_breakdown) if raw_breakdown else ((event_type, amount, events),)
             )
             for subtype, subtype_amount, subtype_events in entries:
-                total_amount, total_events = other_breakdown[subtype]
-                other_breakdown[subtype] = (
+                total_amount, total_events = target.other_breakdown.get(subtype, (ZERO, 0))
+                target.other_breakdown[subtype] = (
                     total_amount + subtype_amount, total_events + subtype_events
                 )
 
@@ -201,10 +224,31 @@ def render_text_report(
     headers.extend(["TOTAL", "TRADES", "EVENTS", "COVERAGE"])
     table_rows: list[list[str]] = []
     totals: dict[str, Decimal] = defaultdict(Decimal)
-    ranked = [(key, row, sum(row.amounts.values(), ZERO)) for key, row in grouped.items()]
-    ranked.sort(key=lambda item: (-item[2], item[0]))
+    other_breakdown: dict[str, tuple[Decimal, int]] = defaultdict(lambda: (ZERO, 0))
+    row_totals = (
+        (key, row, sum(row.amounts.values(), ZERO)) for key, row in grouped.items()
+    )
+    candidates = (
+        item for item in row_totals
+        if (gains is None or item[2] > ZERO) and (losses is None or item[2] < ZERO)
+    )
+
+    def rank(
+        item: tuple[tuple[str, str, str], _ReportRow, Decimal],
+    ) -> tuple[Decimal, tuple[str, str, str]]:
+        total = item[2]
+        amount = -abs(total) if top is not None else total if losses is not None else -total
+        return amount, item[0]
+
+    ranked = (
+        nsmallest(limit, candidates, key=rank)
+        if limit is not None else sorted(candidates, key=rank)
+    )
     for (bucket, venue, symbol), row, total in ranked:
         totals[venue] += total
+        for subtype, (amount, events) in row.other_breakdown.items():
+            total_amount, total_events = other_breakdown[subtype]
+            other_breakdown[subtype] = (total_amount + amount, total_events + events)
         table_row = dimensions(bucket, venue, symbol, target_currency)
         table_row.extend(_number(row.amounts.get(name, ZERO)) for name in columns)
         table_row.extend([_number(total), str(row.trades), str(row.events), row.coverage])
@@ -225,6 +269,14 @@ def render_text_report(
     ]
     if not extra_columns:
         lines.append("TOTAL includes cashflows from hidden columns.")
+    if limit is not None:
+        order = (
+            "largest absolute TOTAL" if top is not None
+            else "largest positive TOTAL" if gains is not None
+            else "most negative TOTAL"
+        )
+        lines.append(f"Showing at most {limit} grouped rows by {order} across all periods. "
+                     "Totals and OTHER breakdown include displayed rows only.")
     lines.append("")
     if table_rows:
         lines.extend(_table(headers, table_rows))
@@ -241,7 +293,10 @@ def render_text_report(
             )
             lines.extend(["", f"No matching cashflows or trades: {missing_label}"])
     else:
-        lines.append("No matching cashflows or trades are stored.")
+        lines.append(
+            "No grouped rows match the requested ranking."
+            if grouped and limit is not None else "No matching cashflows or trades are stored."
+        )
     lines.extend(_build_other_breakdown_section(other_breakdown))
     return "\n".join(lines)
 
@@ -306,6 +361,16 @@ def _number(value: Decimal) -> str:
 
 def _time_ms(value: str | None) -> int | None:
     return int(parse_datetime(value).timestamp() * 1000) if value else None
+
+
+def _positive_int(value: str) -> int:
+    try:
+        count = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("N must be a positive integer") from exc
+    if count < 1:
+        raise argparse.ArgumentTypeError("N must be a positive integer")
+    return count
 
 
 if __name__ == "__main__":

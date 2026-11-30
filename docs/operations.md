@@ -75,6 +75,25 @@ history. With period grouping, closed trades belong to their closing period, and
 open trades belong to their first observed activity, clipped to `--start` when set.
 Combined rows show the least complete coverage among their contributing venues.
 
+Limit the output with one of these options:
+
+- `--top N`: up to N rows with the largest absolute `TOTAL`, including gains and losses.
+- `--gains N`: up to N rows with the largest positive `TOTAL`.
+- `--losses N`: up to N rows with the most negative `TOTAL`.
+
+`N` must be a positive integer. Choose only one ranking option per command.
+Ranking uses unrounded totals after the selected view groups rows, including
+cashflows from hidden columns. The limit applies across all selected periods.
+Totals and the `OTHER` breakdown include only displayed rows. Zero totals are
+eligible for `--top` and excluded from `--gains` and `--losses`.
+
+**Non-normative examples.** These commands illustrate the ranking rules above.
+
+```bash
+.venv/bin/perp-trade-history-pnl --config config/config.toml --top 10
+.venv/bin/perp-trade-history-pnl --config config/config.toml --view symbol --losses 5
+```
+
 All amount columns are shown by default. Add `--no-extra-columns` to hide `REWARD`
 through `OTHER`, or `--extra-columns` to show them. Hidden amounts remain included
 in `TOTAL`.

@@ -56,6 +56,10 @@ Read retained history without collecting new data:
 .venv/bin/perp-trade-history-pnl --config config/config.toml
 ```
 
+Output contains data tables and totals by default. Add `--verbose` for a compact
+settings table above the results and notes below them. Verbosity works with any
+view or row filter.
+
 The default `--view symbol` combines matching base names across the selected
 venues and displays one total for the report. Use `--view venue` to group by
 venue and base symbol, or `--view contract` to see full contract symbols within

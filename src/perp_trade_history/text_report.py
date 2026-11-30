@@ -58,8 +58,9 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--compact", dest="view", action="store_const", const="venue", help=argparse.SUPPRESS,
     )
-    mode.add_argument(
-        "--verbose", dest="view", action="store_const", const="contract", help=argparse.SUPPRESS,
+    display.add_argument(
+        "--verbose", action="store_true",
+        help="Include report settings and explanatory notes",
     )
     parser.set_defaults(view="symbol")
     display.add_argument(
@@ -142,6 +143,7 @@ def main(argv: list[str] | None = None) -> None:
             trade_counts=position_trade_counts(store, **filters),
             extra_columns=args.extra_columns,
             include_non_pnl=args.include_non_pnl,
+            verbose=args.verbose,
             top=args.top,
             gains=args.gains,
             losses=args.losses,
@@ -160,6 +162,7 @@ def render_text_report(
     trade_counts: dict[tuple[str, str, str], int] | None = None,
     extra_columns: bool = True,
     include_non_pnl: bool = False,
+    verbose: bool = False,
     top: int | None = None,
     gains: int | None = None,
     losses: int | None = None,
@@ -255,31 +258,36 @@ def render_text_report(
         table_row.extend([_number(total), str(row.trades), str(row.events), row.coverage])
         table_rows.append(table_row)
 
-    time_grouping = "no time buckets" if period == "none" else f"UTC {period} buckets"
-    cashflow_scope = (
-        "includes non-PnL cashflows" if include_non_pnl else "PnL cashflows only"
-    )
-    price = conversion_method.replace("_", " ").replace(".", " ")
-    lines = [
-        "Perpetual account PnL report",
-        f"Rows: {VIEW_LABELS[view]}; {time_grouping}.",
-        f"Amounts in {target_currency} ({price} conversion); {cashflow_scope}.",
-        "TRADES counts observed position cycles, including open and boundary-truncated cycles. "
-        "Adds and partial reductions stay within one trade.",
-        "Position summaries use source update time. COVERAGE describes available history.",
-    ]
-    if not extra_columns:
-        lines.append("TOTAL includes cashflows from hidden columns.")
-    if limit is not None:
-        order = (
-            "largest absolute TOTAL" if top is not None
-            else "largest positive TOTAL" if gains is not None
-            else "most negative TOTAL"
-        )
-        lines.append(f"Showing at most {limit} grouped rows by {order} across all periods. "
-                     "Rows display by descending TOTAL. "
-                     "Totals and OTHER breakdown include displayed rows only.")
-    lines.append("")
+    lines: list[str] = []
+    if verbose:
+        selection = "All rows"
+        if limit is not None:
+            selection = f"Up to {limit} by " + (
+                "largest absolute TOTAL" if top is not None
+                else "largest positive TOTAL" if gains is not None
+                else "most negative TOTAL"
+            )
+        settings = [
+            ["View", VIEW_LABELS[view]],
+            ["Currency", target_currency],
+            ["Conversion", conversion_method.replace("_", " ").replace(".", " ")],
+            ["Period", "None" if period == "none" else f"UTC {period}"],
+            ["Cashflows", "PnL and non-PnL" if include_non_pnl else "PnL"],
+            ["Selection", selection],
+            ["Order", "TOTAL descending"],
+        ]
+        lines.extend(["Report settings", *_table(["SETTING", "VALUE"], settings), ""])
+        notes = [
+            "TRADES counts observed cycles, including open and boundary-truncated cycles.",
+            "Adds and partial closes stay in the same cycle.",
+            "COVERAGE describes source history separately from episode boundaries.",
+            "Position summaries use source update time.",
+        ]
+        if not extra_columns:
+            notes.append("TOTAL includes hidden amount columns.")
+        if limit is not None:
+            notes.append("The row limit applies across all selected periods.")
+            notes.append("Totals and OTHER breakdown include displayed rows only.")
     if table_rows:
         lines.extend(_table(headers, table_rows))
         if merge_venues:
@@ -288,18 +296,21 @@ def render_text_report(
             lines.extend(["", "Venue totals:"])
             total_rows = [[venue, _number(amount)] for venue, amount in sorted(totals.items())]
             lines.extend(_table(["VENUE", f"TOTAL ({target_currency})"], total_rows))
-        if missing := venues - represented:
+        if verbose and (missing := venues - represented):
             missing_label = (
                 f"{len(missing)} of {len(venues)} selected venues"
                 if merge_venues else ", ".join(sorted(missing))
             )
-            lines.extend(["", f"No matching cashflows or trades: {missing_label}"])
+            notes.append(f"No matching cashflows or trades: {missing_label}.")
     else:
         lines.append(
-            "No grouped rows match the requested ranking."
-            if grouped and limit is not None else "No matching cashflows or trades are stored."
+            ("No grouped rows match the requested ranking."
+             if grouped and limit is not None else "No matching cashflows or trades are stored.")
+            if verbose else "No matching rows."
         )
     lines.extend(_build_other_breakdown_section(other_breakdown))
+    if verbose:
+        lines.extend(["", "Notes", *(f"- {note}" for note in notes)])
     return "\n".join(lines)
 
 

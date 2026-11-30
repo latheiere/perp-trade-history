@@ -10,14 +10,19 @@ from perp_trade_history.sync import run_conversion_pass
 from perp_trade_history.text_report import build_parser, main, render_text_report
 
 
-def test_text_report_exposes_one_view_selector_and_keeps_existing_view_switches() -> None:
+def test_text_report_selects_views_independently_of_verbose_output() -> None:
     parser = build_parser()
     assert parser.parse_args([]).view == "symbol"
     for view in ("venue", "symbol", "contract"):
         assert parser.parse_args(["--view", view]).view == view
+        args = parser.parse_args(["--view", view, "--verbose"])
+        assert args.view == view
+        assert args.verbose is True
     assert parser.parse_args(["--compact"]).view == "venue"
-    assert parser.parse_args(["--verbose"]).view == "contract"
-    assert not any(flag in parser.format_help() for flag in ("--compact", "--verbose", "--secrets"))
+    assert parser.parse_args(["--verbose"]).view == "symbol"
+    assert parser.parse_args([]).verbose is False
+    assert "--verbose" in parser.format_help()
+    assert not any(flag in parser.format_help() for flag in ("--compact", "--secrets"))
 
 
 def test_extra_columns_can_override_the_wrapper_default() -> None:
@@ -174,7 +179,7 @@ def test_symbol_view_combines_same_base_names_across_venues_within_each_period()
             (first, "venue_b", "ASSET_AUSDC"): 3,
             (first, "venue_a", "1000ASSET_A_USDT"): 1,
         },
-        extra_columns=False,
+        extra_columns=False, verbose=True,
     )
     header, table_rows = _report_table_rows(report)
     assert "VENUE" not in header
@@ -318,7 +323,6 @@ def test_ranking_selects_grouped_rows_and_totals_only_displayed_rows(view, optio
     assert [row[header.index("SYMBOL")] for row in rows] == [x + suffix for x in expected]
     summary = report.split("\n\n")[-1]
     assert total in summary
-    assert "include displayed rows only" in report
     assert "No matching cashflows or trades" not in report
 
 
@@ -398,7 +402,7 @@ def test_large_limits_return_available_rows_and_sign_filters_exclude_zero(option
 def test_sign_filters_explain_empty_rankings_without_claiming_history_is_absent(option):
     rows = [{"venue": "venue", "symbol": "ASSET_USDT", "event_type": "funding",
              "amount": "0", "events": 1}]
-    report = render_text_report(rows, venues={"venue"}, period="none", **{option: 3})
+    report = render_text_report(rows, venues={"venue"}, period="none", verbose=True, **{option: 3})
     assert "No grouped rows match the requested ranking." in report
     assert "No matching cashflows or trades are stored." not in report
 
@@ -417,9 +421,10 @@ def test_ranked_other_breakdown_excludes_omitted_grouped_rows():
     assert "subtype_B" not in report
 
 
+@pytest.mark.parametrize("verbose", [False, True])
 @pytest.mark.parametrize("option", ["top", "gains", "losses"])
 def test_report_command_applies_row_limit_to_retained_cashflows(
-    tmp_path, monkeypatch, capsys, option,
+    tmp_path, monkeypatch, capsys, option, verbose,
 ):
     monkeypatch.delenv("PERP_TRADE_HISTORY_DATA_DIR", raising=False)
     config = tmp_path / "config.toml"
@@ -436,8 +441,11 @@ def test_report_command_applies_row_limit_to_retained_cashflows(
         for index, row in enumerate(_ranked_cashflows())
     ])
     run_conversion_pass(load_config(config, require_credentials=False), store)
-    main(["--config", str(config), f"--{option}", "2"])
-    header, rows = _report_table_rows(capsys.readouterr().out)
+    main(["--config", str(config), f"--{option}", "2", *(["--verbose"] if verbose else [])])
+    output = capsys.readouterr().out
+    assert output.startswith("Report settings\n" if verbose else "PERIOD")
+    header, rows = _report_table_rows(output)
+    assert "VENUE" not in header
     assert len(rows) == 2
     expected = {
         "top": ["ASSET_C", "ASSET_B"],
@@ -445,3 +453,31 @@ def test_report_command_applies_row_limit_to_retained_cashflows(
         "losses": ["ASSET_D", "ASSET_B"],
     }
     assert [row[header.index("SYMBOL")] for row in rows] == expected[option]
+
+
+@pytest.mark.parametrize("view", ["venue", "symbol", "contract"])
+@pytest.mark.parametrize("options", [{}, {"top": 2}, {"gains": 2}, {"losses": 2}])
+def test_explanations_are_opt_in_and_separate_from_data_for_every_view_and_filter(view, options):
+    settings = dict(venues={"venue", "missing"}, period="none", view=view, extra_columns=False)
+    plain = render_text_report(_ranked_cashflows(), **settings, **options)
+    verbose = render_text_report(_ranked_cashflows(), **settings, **options, verbose=True)
+
+    assert plain.startswith("PERIOD")
+    for text in ("Report settings", "Notes", "TRADES counts", "COVERAGE describes",
+                 "TOTAL includes", "No matching cashflows", "displayed rows only"):
+        assert text not in plain
+    assert verbose.startswith("Report settings\nSETTING")
+    assert "Currency" in verbose and "Conversion" in verbose
+    assert "\n\nNotes\n- " in verbose
+    assert "TOTAL includes hidden amount columns." in verbose
+    assert "No matching cashflows or trades:" in verbose
+    assert _report_table_rows(plain) == _report_table_rows(verbose)
+    assert verbose.index("Notes") > verbose.index("TOTAL (USDT)" if view != "symbol"
+                                                   else "Total (USDT)")
+    if options:
+        assert "include displayed rows only" in verbose
+
+
+@pytest.mark.parametrize("options", [{}, {"gains": 2}, {"losses": 2}])
+def test_empty_reports_use_one_concise_status_without_explanations(options):
+    assert render_text_report([], venues={"venue"}, period="none", **options) == "No matching rows."

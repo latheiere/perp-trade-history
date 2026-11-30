@@ -56,10 +56,10 @@ Read retained history without collecting new data:
 .venv/bin/perp-trade-history-pnl --config config/config.toml
 ```
 
-The default `--view venue` groups by venue and base symbol. Use `--view symbol`
-to combine matching base names across the selected venues and display one total
-for the report. Use `--view contract` to see full contract symbols within each
-venue. All views use the configured reporting currency.
+The default `--view symbol` combines matching base names across the selected
+venues and displays one total for the report. Use `--view venue` to group by
+venue and base symbol, or `--view contract` to see full contract symbols within
+each venue. All views use the configured reporting currency.
 
 `--venue` and `--symbol` filter the history before grouping. Repeat either option
 to select several values. `--symbol` takes the exact contract symbol. Use `--start`

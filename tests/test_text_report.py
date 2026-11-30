@@ -11,7 +11,7 @@ from perp_trade_history.text_report import build_parser, main, render_text_repor
 
 def test_text_report_exposes_one_view_selector_and_keeps_existing_view_switches() -> None:
     parser = build_parser()
-    assert parser.parse_args([]).view == "venue"
+    assert parser.parse_args([]).view == "symbol"
     for view in ("venue", "symbol", "contract"):
         assert parser.parse_args(["--view", view]).view == view
     assert parser.parse_args(["--compact"]).view == "venue"
@@ -79,7 +79,7 @@ def test_venue_view_groups_contract_quotes_by_base_symbol_within_each_venue() ->
         },
     ]
 
-    report = render_text_report(rows, venues={"binance"}, period="none")
+    report = render_text_report(rows, venues={"binance"}, period="none", view="venue")
 
     assert report.count("ASSET") == 1
     assert "TOTAL (USDT)" in report
@@ -283,6 +283,23 @@ def _ranked_cashflows():
             ("ASSET_E_USDT", "0"),
         )
     ]
+
+
+def test_default_view_ranks_combined_base_symbols_across_selected_venues():
+    rows = [
+        {"venue": venue, "symbol": symbol, "event_type": "realized_pnl",
+         "amount": amount, "events": 1}
+        for venue, symbol, amount in (
+            ("venue_a", "ASSET_A_USDT", "4"), ("venue_b", "ASSET_A_USDC", "5"),
+            ("venue_a", "ASSET_B_USDT", "8"),
+        )
+    ]
+    report = render_text_report(rows, venues={"venue_a", "venue_b"}, period="none", top=1)
+    header, row = _report_table(report)
+    assert "VENUE" not in header
+    assert row[header.index("SYMBOL")] == "ASSET_A"
+    assert row[header.index("TOTAL")] == "9.00"
+    assert "Total (USDT): 9.00" in report
 
 
 @pytest.mark.parametrize("view", ["venue", "symbol", "contract"])

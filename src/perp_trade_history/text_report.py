@@ -51,8 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--view",
         choices=VIEW_LABELS,
-        help=f"venue: {VIEW_LABELS['venue']} (default); "
-        f"symbol: {VIEW_LABELS['symbol']}, hiding venue names; "
+        help=f"venue: {VIEW_LABELS['venue']}; "
+        f"symbol: {VIEW_LABELS['symbol']}, hiding venue names (default); "
         f"contract: {VIEW_LABELS['contract']}, with a currency column",
     )
     mode.add_argument(
@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--verbose", dest="view", action="store_const", const="contract", help=argparse.SUPPRESS,
     )
-    parser.set_defaults(view="venue")
+    parser.set_defaults(view="symbol")
     display.add_argument(
         "--period", choices=sorted(REPORT_PERIODS), default="none",
         help="Split rows by UTC calendar period (default: no time buckets)",
@@ -154,7 +154,7 @@ def render_text_report(
     *,
     venues: set[str],
     period: str,
-    view: ReportView = "venue",
+    view: ReportView = "symbol",
     target_currency: str = "USDT",
     conversion_method: str = "previous_day.close",
     trade_counts: dict[tuple[str, str, str], int] | None = None,
